@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: "Build the full installable APK when a Gboard base APK is available"
+        description: "Build full installable APK if Gboard base APK is available"
         required: false
         default: true
         type: boolean
@@ -32,7 +32,7 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Source
         uses: actions/checkout@v5
 
       - name: Set up Java 21
@@ -46,7 +46,7 @@ jobs:
             pixelboard-patches/gradle/wrapper/gradle-wrapper.properties
             pixelboard-patches/gradle/libs.versions.toml
 
-      - name: Prepare Build Environment
+      - name: Prepare Environment
         shell: bash
         run: |
           set -euo pipefail
@@ -54,105 +54,70 @@ jobs:
           chmod +x pixelboard-patches/gradlew
           chmod +x build.sh
 
-          if [ -f tools/sanitize_apk_resources.py ]; then
-            chmod +x tools/sanitize_apk_resources.py
-          fi
-
-          mkdir -p patches input output tools/patcher-data
+          mkdir -p patches input output
 
           java -version
           echo "Android SDK: ${ANDROID_HOME:-not detected}"
 
-      # Use a fast Maven Central mirror before the normal repositories.
-      # This avoids the previous manual Robolectric download and retry loop.
-      - name: Configure Maven Mirror
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cat > "$RUNNER_TEMP/maven-mirror.init.gradle" <<'EOF'
-          allprojects {
-              repositories {
-                  maven {
-                      name = "GoogleMavenCentralMirror"
-                      url = "https://maven-central.storage-download.googleapis.com/maven2/"
-                  }
-              }
-          }
-          EOF
-
-          echo "Maven mirror configured."
-
-      # Build the patch bundle independently of unit tests.
       - name: Build Android Patch Bundle
-        shell: bash
         working-directory: pixelboard-patches
-        timeout-minutes: 15
+        timeout-minutes: 20
+        shell: bash
         run: |
           set -euo pipefail
 
           ./gradlew \
-            --init-script "$RUNNER_TEMP/maven-mirror.init.gradle" \
             :patches:buildAndroid \
             --build-cache \
             --parallel \
             --max-workers=2 \
             --stacktrace
 
-          COMPILED="$(find patches/build/libs \
+          FILE="$(find patches/build/libs \
             -maxdepth 1 \
             -type f \
             -name '*.mpp' \
             ! -name '*sources*' \
             ! -name '*javadoc*' \
-            | sort \
-            | head -n 1)"
+            | sort | head -n 1)"
 
-          if [ -z "$COMPILED" ] || [ ! -s "$COMPILED" ]; then
-            echo "::error::The Android patch bundle was not generated."
+          if [ -z "$FILE" ] || [ ! -s "$FILE" ]; then
+            echo "::error::Patch bundle was not generated."
             exit 1
           fi
 
-          echo "Generated patch bundle:"
-          ls -lh "$COMPILED"
-
           mkdir -p ../patches
+          cp "$FILE" ../patches/PixelBoard.mpp
+          cp "$FILE" "../patches/$(basename "$FILE")"
 
-          cp "$COMPILED" ../patches/PixelBoard.mpp
-          cp "$COMPILED" "../patches/$(basename "$COMPILED")"
+          echo "Patch bundle generated:"
+          ls -lh "$FILE"
 
-          echo "Patch bundle prepared successfully."
-
-      # Upload before tests so a test failure does not lose the bundle.
       - name: Upload Patch Bundle
         uses: actions/upload-artifact@v4
         with:
           name: Syntax-Keyboard-Patch-Bundle
-          path: |
-            patches/*.mpp
-            pixelboard-patches/patches/build/libs/*.mpp
+          path: patches/*.mpp
           if-no-files-found: error
           retention-days: 14
 
-      # Keep all project tests enabled, including Robolectric tests.
       - name: Run Unit Tests & Wiring Verification
-        shell: bash
         working-directory: pixelboard-patches
         timeout-minutes: 25
+        shell: bash
         run: |
           set -euo pipefail
 
           ./gradlew \
-            --init-script "$RUNNER_TEMP/maven-mirror.init.gradle" \
             test \
             --build-cache \
             --parallel \
             --max-workers=2 \
             --stacktrace
 
-          echo "All unit tests passed."
+          echo "All tests passed."
 
-      - name: Upload Unit Test Results
+      - name: Upload Test Results
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -161,9 +126,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # Optional full APK build.
       - name: Prepare Gboard Base APK
-        id: prepare_base
+        id: base
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -173,54 +137,42 @@ jobs:
           set -euo pipefail
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$BUILD_APK_INPUT" == "false" ]]; then
-            echo "Full APK build disabled."
             echo "has_base=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [ -s input/gboard.apk ]; then
-            echo "Using existing input/gboard.apk"
             echo "has_base=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if [ -n "$GBOARD_APK_URL" ]; then
-            echo "Downloading Gboard base APK..."
-
-            curl -fLsS \
-              --retry 2 \
-              --retry-delay 3 \
-              --connect-timeout 20 \
-              --max-time 180 \
-              -o input/gboard.apk \
-              "$GBOARD_APK_URL"
-
-            if [ ! -s input/gboard.apk ]; then
-              echo "::error::Downloaded Gboard APK is empty."
-              exit 1
-            fi
-
-            unzip -tq input/gboard.apk
-
-            echo "has_base=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$GBOARD_APK_URL" ]; then
+            echo "No GBOARD_APK_URL configured. Skipping full APK build."
+            echo "has_base=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          echo "No Gboard base APK found. Skipping full APK build."
-          echo "has_base=false" >> "$GITHUB_OUTPUT"
+          curl -fLsS \
+            --retry 2 \
+            --retry-delay 3 \
+            --connect-timeout 20 \
+            --max-time 180 \
+            -o input/gboard.apk \
+            "$GBOARD_APK_URL"
+
+          test -s input/gboard.apk
+          unzip -tq input/gboard.apk
+
+          echo "has_base=true" >> "$GITHUB_OUTPUT"
 
       - name: Build Full Syntax Keyboard APK
-        if: steps.prepare_base.outputs.has_base == 'true'
-        shell: bash
+        if: steps.base.outputs.has_base == 'true'
         timeout-minutes: 15
+        shell: bash
         run: |
           set -euo pipefail
 
-          if [ ! -s patches/PixelBoard.mpp ]; then
-            echo "::error::Required patch bundle is missing."
-            exit 1
-          fi
-
+          test -s patches/PixelBoard.mpp
           ./build.sh input/gboard.apk
 
           if [ ! -s output/SyntaxKeyboard.apk ]; then
@@ -229,16 +181,11 @@ jobs:
             exit 1
           fi
 
-          echo "Full APK successfully generated:"
-          ls -lh output/SyntaxKeyboard.apk
-
-      - name: Upload Full Syntax Keyboard APK
-        if: steps.prepare_base.outputs.has_base == 'true'
+      - name: Upload Full APK
+        if: steps.base.outputs.has_base == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SyntaxKeyboard-APK
-          path: |
-            output/SyntaxKeyboard.apk
-            output/SyntaxKeyboard-*.apk
+          path: output/SyntaxKeyboard.apk
           if-no-files-found: error
           retention-days: 14
