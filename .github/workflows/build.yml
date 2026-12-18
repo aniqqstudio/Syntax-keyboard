@@ -1,4 +1,4 @@
-name: Build & Test Syntax Keyboard Patches
+name: Build & Test Syntax Keyboard
 
 on:
   push:
@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      build_apk:
+        description: "Also build a full installable APK (requires GBOARD_APK_URL secret or input/gboard.apk)"
+        required: false
+        default: "true"
+        type: boolean
 
 permissions:
   contents: read
@@ -16,8 +22,6 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
     env:
-      # Prefer a dedicated token that can read MorpheApp packages.
-      # Fallback to the default GITHUB_TOKEN if the secret is not set.
       GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
       GITHUB_ACTOR: ${{ github.actor }}
 
@@ -34,8 +38,11 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x pixelboard-patches/gradlew
+      - name: Grant execute permission for scripts
+        run: |
+          chmod +x pixelboard-patches/gradlew
+          chmod +x build.sh
+          chmod +x tools/sanitize_apk_resources.py || true
 
       - name: Run Unit Tests & Wiring Verification
         run: |
@@ -57,6 +64,14 @@ jobs:
         run: |
           cd pixelboard-patches
           ./gradlew :patches:buildAndroid
+          # Sync compiled bundle to the location build.sh expects
+          mkdir -p ../patches
+          COMPILED=$(ls patches/build/libs/patches-*.mpp 2>/dev/null | grep -v 'javadoc\|sources' | head -n 1)
+          if [ -n "$COMPILED" ]; then
+            cp "$COMPILED" ../patches/PixelBoard.mpp
+            cp "$COMPILED" ../patches/$(basename "$COMPILED")
+            echo "Synced patch bundle: $COMPILED"
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
@@ -65,4 +80,60 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: syntax-keyboard-patches-bundle
-          path: pixelboard-patches/patches/build/libs/*.mpp
+          path: |
+            patches/*.mpp
+            pixelboard-patches/patches/build/libs/*.mpp
+
+      # ---------- Full APK build (optional) ----------
+      - name: Prepare stock Gboard base APK
+        id: prepare_base
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk == true || secrets.GBOARD_APK_URL != '' }}
+        run: |
+          mkdir -p input output tools/patcher-data
+
+          if [ -f input/gboard.apk ]; then
+            echo "Using existing input/gboard.apk"
+            echo "has_base=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          if [ -n "${{ secrets.GBOARD_APK_URL }}" ]; then
+            echo "Downloading stock Gboard from GBOARD_APK_URL secret..."
+            curl -L --fail --retry 3 -o input/gboard.apk "${{ secrets.GBOARD_APK_URL }}"
+            if [ -s input/gboard.apk ]; then
+              echo "Download successful"
+              echo "has_base=true" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+          fi
+
+          echo "No stock Gboard APK available. Skipping full APK build."
+          echo "has_base=false" >> $GITHUB_OUTPUT
+
+      - name: Build full SyntaxKeyboard APK
+        if: steps.prepare_base.outputs.has_base == 'true'
+        run: |
+          echo "=== Building full Syntax Keyboard APK ==="
+          ./build.sh input/gboard.apk
+
+          if [ -f output/SyntaxKeyboard.apk ]; then
+            ls -lh output/SyntaxKeyboard*.apk
+            echo "APK build successful"
+          else
+            echo "APK was not produced"
+            ls -la output/ || true
+            exit 1
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+
+      - name: Upload Syntax Keyboard APK
+        if: steps.prepare_base.outputs.has_base == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SyntaxKeyboard-APK
+          path: |
+            output/SyntaxKeyboard.apk
+            output/SyntaxKeyboard-*.apk
+          if-no-files-found: error
