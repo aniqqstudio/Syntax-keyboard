@@ -4,11 +4,9 @@
 
 **Modern Gboard-based keyboard with smarter features — by Syntax Development**
 
-<!-- Logo will be added here once uploaded -->
+<img src="docs/images/logo.png" alt="Syntax Keyboard Logo" width="180"/>
 
-<p>
-  <!-- Download buttons will be updated when first Syntax Keyboard release is published -->
-</p>
+<br/>
 
 </div>
 
