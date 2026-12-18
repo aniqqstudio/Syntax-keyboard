@@ -45,9 +45,6 @@ jobs:
           cache: gradle
           cache-dependency-path: pixelboard-patches/**/*.gradle*
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Grant execute permissions
         shell: bash
         run: |
