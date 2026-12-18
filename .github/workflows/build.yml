@@ -1,4 +1,4 @@
-name: Build & Test PixelBoard Patches
+name: Build & Test Syntax Keyboard Patches
 
 on:
   push:
@@ -43,7 +43,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pixelboard-test-results
+          name: syntax-keyboard-test-results
           path: pixelboard-patches/**/build/test-results/**/TEST-*.xml
           if-no-files-found: warn
 
@@ -55,5 +55,5 @@ jobs:
       - name: Upload Compiled Patch Bundle
         uses: actions/upload-artifact@v4
         with:
-          name: pixelboard-patches-bundle
+          name: syntax-keyboard-patches-bundle
           path: pixelboard-patches/patches/build/libs/*.mpp
