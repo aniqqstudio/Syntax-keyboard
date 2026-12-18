@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PixelBoard - Build & Patch Automation Script
-# Maintainer: Akshay Kadam (@Akshayykadam)
-# Repository: https://github.com/Akshayykadam/PixelBoard
+# Syntax Keyboard - Build & Patch Automation Script
+# Maintainer: Syntax Development (AniQQStudio)
+# Repository: https://github.com/aniqqstudio/Syntax-keyboard
+# Based on: PixelBoard by Akshay Kadam
 # ==============================================================================
 
 set -euo pipefail
@@ -12,7 +13,7 @@ cd "$SCRIPT_DIR"
 
 if [[ "${1:-}" == "--verify-release" ]]; then
     shift
-    exec python3 - "$@" <<'PIXELBOARD_RELEASE_CHECK'
+    exec python3 - "$@" <<'SYNTAX_RELEASE_CHECK'
 """Check production verification evidence against the candidate and GitHub's bug queue."""
 
 import argparse
@@ -112,7 +113,7 @@ def main():
     parser.add_argument("apk", type=Path)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--repository", default="Akshayykadam/PixelBoard")
+    parser.add_argument("--repository", default="aniqqstudio/Syntax-keyboard")
     args = parser.parse_args()
     if not all(part.replace("-", "").replace("_", "").replace(".", "").isalnum()
                for part in args.repository.split("/")) or args.repository.count("/") != 1:
@@ -134,7 +135,7 @@ def main():
 
 if __name__ == "__main__":
     main()
-PIXELBOARD_RELEASE_CHECK
+SYNTAX_RELEASE_CHECK
 fi
 
 REBUILD_PATCH=false
@@ -169,7 +170,7 @@ PATCH_VERSION=$(grep -E "^version\s*=" pixelboard-patches/gradle.properties | cu
 MPP_PATH="patches/PixelBoard.mpp"
 
 if [[ "$REBUILD_PATCH" == true ]] || [[ ! -f "$MPP_PATH" ]]; then
-    echo "=== 🎹 Compiling PixelBoard Patch Bundle from Source ==="
+    echo "=== Compiling Syntax Keyboard Patch Bundle from Source ==="
     cd pixelboard-patches
     ./gradlew clean :patches:buildAndroid
     cd "$SCRIPT_DIR"
@@ -223,7 +224,7 @@ if [[ ! -f "$INPUT_APK" ]]; then
     exit 0
 fi
 
-echo "=== 🔨 Applying Patches to $INPUT_APK ==="
+echo "=== Applying Patches to $INPUT_APK ==="
 mkdir -p output
 mkdir -p tools/patcher-data
 
@@ -253,7 +254,7 @@ if [[ ! -f "$KEYSTORE_PATH" ]]; then
         -validity 10000 \
         -storepass "$KEYSTORE_PASSWORD" \
         -keypass "$KEY_PASSWORD" \
-        -dname "CN=PixelBoard Dev, OU=PixelBoard, O=PixelBoard, L=Unknown, ST=Unknown, C=US" \
+        -dname "CN=Syntax Keyboard Dev, OU=Syntax Development, O=Syntax Development, L=Unknown, ST=Unknown, C=US" \
         >/dev/null 2>&1
 elif [[ -z "$KEYSTORE_PASSWORD" ]]; then
     if [[ "$KEYSTORE_PATH" == "tools/patcher-data/pixelboard.keystore" ]] && [[ -f "$LOCAL_KEYSTORE_PASSWORD_FILE" ]]; then
@@ -265,7 +266,7 @@ elif [[ -z "$KEYSTORE_PASSWORD" ]]; then
     fi
 fi
 
-BUILD_STAGE=$(mktemp -d "$SCRIPT_DIR/output/.pixelboard-build.XXXXXX")
+BUILD_STAGE=$(mktemp -d "$SCRIPT_DIR/output/.syntax-build.XXXXXX")
 trap 'rm -rf "$BUILD_STAGE"' EXIT
 
 if [[ "$INPUT_APK" == *.apkm ]]; then
@@ -318,13 +319,13 @@ fi
     --patches="$MPP_PATH" \
     --options-file="$BUILD_STAGE/options.json" \
     --striplibs=arm64-v8a \
-    --signer="PixelBoard" \
+    --signer="SyntaxKeyboard" \
     --keystore="$KEYSTORE_PATH" \
     --keystore-password="$KEYSTORE_PASSWORD" \
     --keystore-entry-alias="$KEYSTORE_ALIAS" \
     --keystore-entry-password="$KEY_PASSWORD" \
     --temporary-files-path="tools/patcher-data/tmp" \
-    -o="$BUILD_STAGE/PixelBoard.apk" \
+    -o="$BUILD_STAGE/SyntaxKeyboard.apk" \
     -r="$BUILD_STAGE/patching-result.json" \
     "$INPUT_APK"
 
@@ -339,7 +340,7 @@ applied = {patch["name"] for patch in result["appliedPatches"]}
 missing = required - applied
 if missing or result["failedPatches"] or not all(step["success"] for step in result["patchingSteps"]):
     sys.exit(
-        f"PixelBoard patching failed for {result['packageVersion']}. "
+        f"Syntax Keyboard patching failed for {result['packageVersion']}. "
         f"Required patches missing: {', '.join(sorted(missing)) or 'none'}."
     )
 PY
@@ -347,24 +348,24 @@ PY
 PIXELBOARD_KEYSTORE_ALIAS="$KEYSTORE_ALIAS" \
 PIXELBOARD_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" \
 PIXELBOARD_KEY_PASSWORD="$KEY_PASSWORD" \
-python3 tools/sanitize_apk_resources.py "$BUILD_STAGE/PixelBoard.apk" "$INPUT_APK" "$KEYSTORE_PATH"
-mv "$BUILD_STAGE/PixelBoard.apk" output/PixelBoard.apk
+python3 tools/sanitize_apk_resources.py "$BUILD_STAGE/SyntaxKeyboard.apk" "$INPUT_APK" "$KEYSTORE_PATH"
+mv "$BUILD_STAGE/SyntaxKeyboard.apk" output/SyntaxKeyboard.apk
 mv "$BUILD_STAGE/patching-result.json" output/patching-result.json
 
 if [[ -f "output/patching-result.json" ]]; then
     GBOARD_VER=$(grep -o '"packageVersion":"[^"]*"' output/patching-result.json | cut -d'"' -f4 | cut -d'-' -f1)
     GBOARD_SHORT_VER=$(echo "$GBOARD_VER" | cut -d'.' -f1-3)
     if [[ -n "$GBOARD_VER" ]]; then
-        cp output/PixelBoard.apk "output/PixelBoard-${GBOARD_VER}.apk"
-        echo "📦 Versioned APK saved to: output/PixelBoard-${GBOARD_VER}.apk"
+        cp output/SyntaxKeyboard.apk "output/SyntaxKeyboard-${GBOARD_VER}.apk"
+        echo "📦 Versioned APK saved to: output/SyntaxKeyboard-${GBOARD_VER}.apk"
     fi
     if [[ -n "$GBOARD_SHORT_VER" ]] && [[ "$GBOARD_SHORT_VER" != "$GBOARD_VER" ]]; then
-        cp output/PixelBoard.apk "output/PixelBoard-${GBOARD_SHORT_VER}.apk"
-        echo "📦 Short-versioned APK saved to: output/PixelBoard-${GBOARD_SHORT_VER}.apk"
+        cp output/SyntaxKeyboard.apk "output/SyntaxKeyboard-${GBOARD_SHORT_VER}.apk"
+        echo "📦 Short-versioned APK saved to: output/SyntaxKeyboard-${GBOARD_SHORT_VER}.apk"
     fi
 fi
 if [[ -n "${PATCH_VERSION:-}" ]]; then
-    cp output/PixelBoard.apk "output/PixelBoard-${PATCH_VERSION}.apk"
+    cp output/SyntaxKeyboard.apk "output/SyntaxKeyboard-${PATCH_VERSION}.apk"
 fi
 
-echo "🎉 Successfully built output/PixelBoard.apk!"
+echo "🎉 Successfully built output/SyntaxKeyboard.apk!"
