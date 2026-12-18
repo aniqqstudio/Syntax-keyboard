@@ -16,7 +16,10 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Prefer a dedicated token that can read MorpheApp packages.
+      # Fallback to the default GITHUB_TOKEN if the secret is not set.
+      GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+      GITHUB_ACTOR: ${{ github.actor }}
 
     steps:
       - name: Checkout Source Code
@@ -38,6 +41,9 @@ jobs:
         run: |
           cd pixelboard-patches
           ./gradlew test --info
+        env:
+          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
 
       - name: Upload Unit Test Results
         if: always()
@@ -51,6 +57,9 @@ jobs:
         run: |
           cd pixelboard-patches
           ./gradlew :patches:buildAndroid
+        env:
+          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
 
       - name: Upload Compiled Patch Bundle
         uses: actions/upload-artifact@v4
