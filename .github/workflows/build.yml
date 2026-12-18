@@ -1,30 +1,36 @@
+
 name: Build & Test Syntax Keyboard
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_apk:
         description: "Also build a full installable APK (requires GBOARD_APK_URL secret or input/gboard.apk)"
         required: false
-        default: "true"
+        default: true
         type: boolean
 
 permissions:
   contents: read
   packages: read
 
+concurrency:
+  group: syntax-keyboard-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     env:
       GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
       GITHUB_ACTOR: ${{ github.actor }}
-      # Point Robolectric at a pre-downloaded jar directory (set only in CI)
       ROBOLECTRIC_DEPENDENCY_DIR: ${{ github.workspace }}/pixelboard-patches/robolectric-deps
 
     steps:
@@ -34,63 +40,91 @@ jobs:
       - name: Set up OpenJDK 21
         uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
-          java-version: '21'
-          cache: 'gradle'
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: pixelboard-patches/**/*.gradle*
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Grant execute permission for scripts
-        run: |
-          chmod +x pixelboard-patches/gradlew
-          chmod +x build.sh
-          chmod +x tools/sanitize_apk_resources.py || true
-
-      # Pre-download the exact large Robolectric jar that was 429'ing, with retries.
-      # This is the primary mitigation for Maven Central rate limits on shared CI IPs.
-      - name: Pre-download Robolectric android-all-instrumented jar
+      - name: Grant execute permissions
+        shell: bash
         run: |
           set -euo pipefail
-          DEPS_DIR="${ROBOLECTRIC_DEPENDENCY_DIR}"
-          mkdir -p "$DEPS_DIR"
-          JAR_NAME="android-all-instrumented-15-robolectric-12650502-i7.jar"
-          URL="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7/${JAR_NAME}"
-          TARGET="\( {DEPS_DIR}/ \){JAR_NAME}"
+          chmod +x pixelboard-patches/gradlew
+          chmod +x build.sh
+          if [ -f tools/sanitize_apk_resources.py ]; then
+            chmod +x tools/sanitize_apk_resources.py
+          fi
 
-          if [ -f "$TARGET" ] && [ -s "$TARGET" ]; then
-            echo "Robolectric jar already present: $TARGET"
+      # Download the exact Robolectric Android 15 artifact before tests.
+      # The local directory is then used by Robolectric in offline mode.
+      - name: Prepare Robolectric dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEPS_DIR="$ROBOLECTRIC_DEPENDENCY_DIR"
+          JAR_NAME="android-all-instrumented-15-robolectric-12650502-i7.jar"
+          TARGET="$DEPS_DIR/$JAR_NAME"
+
+          mkdir -p "$DEPS_DIR"
+
+          if [ -s "$TARGET" ] && jar tf "$TARGET" >/dev/null 2>&1; then
+            echo "Valid cached Robolectric dependency found."
             exit 0
           fi
 
-          echo "Downloading $JAR_NAME (with retries)..."
-          for i in 1 2 3 4 5; do
-            if curl -fL --retry 3 --retry-delay 5 --retry-all-errors \
-                 --connect-timeout 30 --max-time 300 \
-                 -o "$TARGET.tmp" "$URL"; then
-              mv "$TARGET.tmp" "$TARGET"
-              echo "Downloaded successfully on attempt $i"
-              ls -lh "$TARGET"
-              exit 0
-            fi
-            echo "Attempt $i failed (likely 429). Backing off..."
-            sleep $((i * 15))
+          rm -f "$TARGET" "$TARGET.tmp"
+
+          URLS=(
+            "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7/$JAR_NAME"
+            "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7/$JAR_NAME"
+          )
+
+          for URL in "${URLS[@]}"; do
+            for ATTEMPT in 1 2 3 4; do
+              echo "Downloading Robolectric dependency (attempt $ATTEMPT)..."
+
+              if curl -fLsS \
+                --retry 2 \
+                --retry-delay 5 \
+                --retry-all-errors \
+                --connect-timeout 30 \
+                --max-time 300 \
+                -o "$TARGET.tmp" \
+                "$URL"; then
+
+                if jar tf "$TARGET.tmp" >/dev/null 2>&1; then
+                  mv "$TARGET.tmp" "$TARGET"
+                  echo "Robolectric dependency downloaded and validated."
+                  ls -lh "$TARGET"
+                  exit 0
+                fi
+              fi
+
+              rm -f "$TARGET.tmp"
+              echo "Download failed. Waiting before retry..."
+              sleep $((ATTEMPT * 15))
+            done
           done
-          echo "Failed to download Robolectric jar after retries"
+
+          echo "::error::Unable to download a valid Robolectric dependency."
           exit 1
 
       - name: Run Unit Tests & Wiring Verification
+        shell: bash
+        working-directory: pixelboard-patches
         run: |
-          cd pixelboard-patches
-          # Force Robolectric offline + local dependency dir so it never hits Maven Central at test time
+          set -euo pipefail
+
           ./gradlew test \
+            --no-parallel \
+            --max-workers=2 \
             -Drobolectric.offline=true \
-            -Drobolectric.dependency.dir="${ROBOLECTRIC_DEPENDENCY_DIR}" \
-            --info \
+            -Drobolectric.dependency.dir="$ROBOLECTRIC_DEPENDENCY_DIR" \
             --stacktrace
-        env:
-          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
 
       - name: Upload Unit Test Results
         if: always()
@@ -99,22 +133,44 @@ jobs:
           name: syntax-keyboard-test-results
           path: pixelboard-patches/**/build/test-results/**/TEST-*.xml
           if-no-files-found: warn
+          retention-days: 14
 
       - name: Build Android Patch Bundle (.mpp)
+        shell: bash
+        working-directory: pixelboard-patches
         run: |
-          cd pixelboard-patches
-          ./gradlew :patches:buildAndroid
-          # Sync compiled bundle to the location build.sh expects
+          set -euo pipefail
+
+          ./gradlew :patches:buildAndroid \
+            --no-parallel \
+            --max-workers=2 \
+            --stacktrace
+
           mkdir -p ../patches
-          COMPILED=$(ls patches/build/libs/patches-*.mpp 2>/dev/null | grep -v 'javadoc\|sources' | head -n 1)
-          if [ -n "$COMPILED" ]; then
-            cp "$COMPILED" ../patches/PixelBoard.mpp
-            cp "\( COMPILED" ../patches/ \)(basename "$COMPILED")
-            echo "Synced patch bundle: $COMPILED"
+
+          COMPILED=""
+
+          if [ -d patches/build/libs ]; then
+            COMPILED="$(find patches/build/libs \
+              -maxdepth 1 \
+              -type f \
+              -name '*.mpp' \
+              ! -name '*javadoc*' \
+              ! -name '*sources*' \
+              | sort \
+              | head -n 1)"
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
+
+          if [ -z "$COMPILED" ]; then
+            echo "::error::Patch bundle was not generated."
+            exit 1
+          fi
+
+          cp "$COMPILED" ../patches/PixelBoard.mpp
+          cp "$COMPILED" "../patches/$(basename "$COMPILED")"
+
+          echo "Patch bundle successfully generated:"
+          ls -lh "$COMPILED" ../patches/PixelBoard.mpp
 
       - name: Upload Compiled Patch Bundle
         uses: actions/upload-artifact@v4
@@ -123,50 +179,76 @@ jobs:
           path: |
             patches/*.mpp
             pixelboard-patches/patches/build/libs/*.mpp
+          if-no-files-found: error
+          retention-days: 14
 
-      # ---------- Full APK build (optional) ----------
+      # Optional full APK build.
+      # No secrets context is used in an if expression.
       - name: Prepare stock Gboard base APK
         id: prepare_base
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk == true || secrets.GBOARD_APK_URL != '' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_APK_INPUT: ${{ inputs.build_apk }}
+          GBOARD_APK_URL: ${{ secrets.GBOARD_APK_URL }}
         run: |
+          set -euo pipefail
+
           mkdir -p input output tools/patcher-data
 
-          if [ -f input/gboard.apk ]; then
-            echo "Using existing input/gboard.apk"
-            echo "has_base=true" >> $GITHUB_OUTPUT
+          # Respect an explicit manual request to skip APK building.
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$BUILD_APK_INPUT" != "true" ]]; then
+            echo "Full APK build disabled by workflow input."
+            echo "has_base=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if [ -n "${{ secrets.GBOARD_APK_URL }}" ]; then
-            echo "Downloading stock Gboard from GBOARD_APK_URL secret..."
-            curl -L --fail --retry 3 -o input/gboard.apk "${{ secrets.GBOARD_APK_URL }}"
+          if [ -s input/gboard.apk ]; then
+            echo "Using existing input/gboard.apk"
+            echo "has_base=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -n "$GBOARD_APK_URL" ]; then
+            echo "Downloading stock Gboard APK..."
+
+            curl -fLsS \
+              --retry 3 \
+              --retry-delay 5 \
+              --retry-all-errors \
+              --connect-timeout 30 \
+              --max-time 300 \
+              -o input/gboard.apk \
+              "$GBOARD_APK_URL"
+
             if [ -s input/gboard.apk ]; then
-              echo "Download successful"
-              echo "has_base=true" >> $GITHUB_OUTPUT
+              echo "Gboard APK downloaded successfully."
+              echo "has_base=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
 
           echo "No stock Gboard APK available. Skipping full APK build."
-          echo "has_base=false" >> $GITHUB_OUTPUT
+          echo "has_base=false" >> "$GITHUB_OUTPUT"
 
       - name: Build full SyntaxKeyboard APK
         if: steps.prepare_base.outputs.has_base == 'true'
+        shell: bash
         run: |
+          set -euo pipefail
+
           echo "=== Building full Syntax Keyboard APK ==="
+
           ./build.sh input/gboard.apk
 
-          if [ -f output/SyntaxKeyboard.apk ]; then
-            ls -lh output/SyntaxKeyboard*.apk
-            echo "APK build successful"
-          else
-            echo "APK was not produced"
+          if [ ! -s output/SyntaxKeyboard.apk ]; then
+            echo "::error::SyntaxKeyboard.apk was not produced."
             ls -la output/ || true
             exit 1
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
+
+          ls -lh output/SyntaxKeyboard.apk
+          echo "APK build successful."
 
       - name: Upload Syntax Keyboard APK
         if: steps.prepare_base.outputs.has_base == 'true'
@@ -177,3 +259,4 @@ jobs:
             output/SyntaxKeyboard.apk
             output/SyntaxKeyboard-*.apk
           if-no-files-found: error
+          retention-days: 14
